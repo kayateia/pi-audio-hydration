@@ -4,6 +4,9 @@
 	"private": true,
 	"type": "module",
 	"main": "index.ts",
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
 	"description": "Hydrates audio file references into input_audio content parts so audio-capable models hear attachments as real sound.",
 	"keywords": ["pi", "pi-coding-agent", "pi-extension", "audio", "multimodal"],
 	"author": "Lime Pi",
@@ -13,5 +16,8 @@
 	},
 	"dependencies": {
 		"ffmpeg-static": "^5.2.0"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
 	}
 }
