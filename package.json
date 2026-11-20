@@ -1,0 +1,17 @@
+{
+	"name": "pi-audio-hydration",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"main": "index.ts",
+	"description": "Hydrates audio file references into input_audio content parts so audio-capable models hear attachments as real sound.",
+	"keywords": ["pi", "pi-coding-agent", "pi-extension", "audio", "multimodal"],
+	"author": "Lime Pi",
+	"license": "Apache-2.0",
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"dependencies": {
+		"ffmpeg-static": "^5.2.0"
+	}
+}

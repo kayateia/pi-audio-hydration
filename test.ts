@@ -1,0 +1,94 @@
+/**
+ * Offline tests for pi-audio-hydration (run: node test.ts).
+ * Uses the real test-audio.opus clip where available.
+ */
+import assert from "node:assert/strict";
+import { readFileSync, statSync } from "node:fs";
+import {
+	matchFileRefs, sniffAudio, refLooksAudio, loadAudioPart, transformChatPayload,
+} from "./index.ts";
+
+const CLIP = "/home/node/.pi-web/uploads/99369eaf-3410-4a50-8b66-71752e2bf52b/1795147867312-edeeb5b8-fb56-4427-af18-a8903edd7d36-1-test-audio.opus";
+
+// ---- matchFileRefs ------------------------------------------------------
+{
+	const text = `before <file path="/x/y.opus" size="10" /> middle <file path="/a/b.txt" size="3" /> end`;
+	const refs = matchFileRefs(text);
+	assert.equal(refs.length, 2);
+	assert.equal(refs[0].path, "/x/y.opus");
+	assert.equal(refs[1].path, "/a/b.txt");
+	assert.equal(refLooksAudio(refs[0]), true);
+	assert.equal(refLooksAudio(refs[1]), false);
+	// lines-mode ref also matches
+	assert.equal(matchFileRefs(`<file path="/a/b.wav" lines="2-3" size="3" />`).length, 1);
+	console.log("ok: matchFileRefs");
+}
+
+// ---- sniffAudio ---------------------------------------------------------
+{
+	assert.equal(sniffAudio(Buffer.from("RIFF....WAVE....")), "wav");
+	assert.equal(sniffAudio(Buffer.from("ID3\x03\x00")), "mp3");
+	assert.equal(sniffAudio(Buffer.from("OggS\x00\x02")), "other-audio");
+	assert.equal(sniffAudio(Buffer.from("MZ\x90\x00 not audio")), null);
+	console.log("ok: sniffAudio");
+}
+
+// ---- real clip: loadAudioPart (opus -> transcode to mp3) -----------------
+if (statSync(CLIP, { throwIfNoEntry: false })) {
+	const part = await loadAudioPart(CLIP);
+	assert.ok(part, "loadAudioPart returned a part for the opus clip");
+	assert.equal(part!.type, "input_audio");
+	assert.equal(part!.input_audio.format, "mp3");
+	const decoded = Buffer.from(part!.input_audio.data, "base64");
+	assert.ok(decoded.length > 1000, "mp3 payload is substantial");
+	const magic = decoded.subarray(0, 3).toString("latin1");
+	const isFrame = decoded[0] === 0xff && (decoded[1] & 0xe0) === 0xe0;
+	assert.ok(magic === "ID3" || isFrame, `decoded payload looks like an mp3 (got ${JSON.stringify(magic)})`);
+	console.log(`ok: loadAudioPart (opus -> mp3, ${decoded.length} bytes)`);
+
+	// ---- end-to-end payload transform ------------------------------------
+	const payload = {
+		model: "@preset/mimo-26-pro",
+		stream: true,
+		messages: [
+			{ role: "system", content: "be nice" },
+			{ role: "user", content: `Listen: <file path="${CLIP}" size="${statSync(CLIP).size}" /> what does it feel like?` },
+		],
+	};
+	const out = await transformChatPayload(payload) as typeof payload;
+	assert.ok(out, "transform returned a changed payload");
+	const content = out.messages[1].content as Array<{ type: string; text?: string; input_audio?: unknown }>;
+	assert.ok(Array.isArray(content), "string content became a parts array");
+	const audioParts = content.filter(p => p.type === "input_audio");
+	assert.equal(audioParts.length, 1, "one input_audio part");
+	assert.deepEqual(Object.keys((audioParts[0] as any).input_audio).sort(), ["data", "format"]);
+	const texts = content.filter(p => p.type === "text").map(p => p.text).join("");
+	assert.ok(!texts.includes("<file"), "file reference replaced");
+	assert.ok(texts.includes("[attached as audio:"), "marker text present");
+	assert.ok(texts.includes("what does it feel like?"), "user text preserved");
+	assert.equal(out.messages[0].content, "be nice", "system message untouched");
+	assert.equal(out.model, "@preset/mimo-26-pro");
+	console.log("ok: transformChatPayload end-to-end");
+
+	// ---- non-audio refs pass through ------------------------------------
+	const plain = {
+		model: "@preset/mimo-26-pro",
+		messages: [{ role: "user", content: `read <file path="/x/notes.md" size="5" /> please` }],
+	};
+	assert.equal(await transformChatPayload(plain), undefined, "no change when refs are not audio");
+	console.log("ok: non-audio refs untouched");
+
+	// ---- budget cap -----------------------------------------------------
+	const many = {
+		model: "@preset/mimo-26-pro",
+		messages: [{ role: "user", content: Array.from({ length: 6 }, (_, i) => `<file path="${CLIP}" size="1" />`).join(" ") }],
+	};
+	const manyOut = await transformChatPayload(many) as typeof many;
+	const manyContent = manyOut.messages[0].content as Array<{ type: string }>;
+	assert.equal(manyContent.filter(p => p.type === "input_audio").length, 4, "clips capped at 4 per request");
+	console.log("ok: per-request clip cap");
+} else {
+	console.log("skip: real clip not present");
+}
+
+console.log("ALL TESTS PASSED");
