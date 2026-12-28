@@ -21,9 +21,21 @@ ln -s ~/git/pi-audio-hydration ~/.pi/agent/extensions/pi-audio-hydration
 
 Takes effect on the next session load (new conversation, or pi-web-ui restart).
 
-Gate: only fires when the active model's `input` includes `"audio"` — declare it in
-`~/.pi/agent/models.json` (this box's MiMo presets already have it). Fail-open: any
-error leaves the payload untouched, so the model just sees the ordinary file reference.
+Gate: only fires for models the config file enables, or whose `input` includes `"audio"`.
+
+```json
+{ "models": ["@preset/mimo-26-pro", "@preset/mimo-26-flash"] }
+```
+
+(lives at `~/.pi/agent/pi-audio-hydration.json`)
+
+Entries match either `provider/modelId` or the bare `modelId`. The config path can be
+overridden with `PI_AUDIO_HYDRATION_CONFIG`. A missing or malformed config just means
+no models are listed (the `input: [..., "audio"]` check still applies; pi's models.json
+schema currently rejects `audio`, so in practice the config is the way to enable it).
+
+Fail-open: any error leaves the payload untouched, so the model just sees the ordinary
+file reference.
 
 ## Behavior
 
@@ -42,6 +54,11 @@ error leaves the payload untouched, so the model just sees the ordinary file ref
 npm install
 node test.ts
 ```
+
+## Example config
+
+`pi-audio-hydration.example.json` in this repo is the file to drop in at
+`~/.pi/agent/pi-audio-hydration.json`.
 
 ## Story
 

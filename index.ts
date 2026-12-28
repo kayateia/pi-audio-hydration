@@ -20,7 +20,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -40,6 +40,49 @@ const MAX_CLIPS_PER_REQUEST = 4;
 /** Bounded memo cache so turn replays do not re-transcode. */
 const CACHE_MAX = 6;
 const TRANSCODE_BITRATE = "160k";
+
+// ---- per-model gate config ------------------------------------------------
+
+/**
+ * A small config file listing which models should be hydrated. Needed because pi's
+ * models.json schema refuses `input: [..., "audio"]`, so the model catalog can't be
+ * the (only) source of truth. Shape: `{ "models": ["provider/modelId", "modelId"] }`.
+ * Absent or malformed file simply means "no models listed" (no hard failure).
+ */
+export function configPath(): string {
+	return process.env.PI_AUDIO_HYDRATION_CONFIG
+		?? join(homedir(), ".pi", "agent", "pi-audio-hydration.json");
+}
+
+export interface HydrationConfig {
+	models: string[];
+}
+
+export function loadConfig(path: string = configPath()): HydrationConfig {
+	try {
+		const raw = JSON.parse(readFileSync(path, "utf8"));
+		const models = Array.isArray(raw?.models)
+			? raw.models.filter((m: unknown): m is string => typeof m === "string" && m.length > 0)
+			: [];
+		return { models };
+	} catch {
+		return { models: [] };
+	}
+}
+
+/**
+ * True when this model should be hydrated: either the catalog already declares
+ * `audio` input, or the config file names it (as `provider/modelId` or bare `modelId`).
+ */
+export function modelShouldHydrate(
+	model: { provider?: string; id?: string; input?: readonly string[] } | undefined,
+	config: HydrationConfig = loadConfig(),
+): boolean {
+	if (!model) return false;
+	if (Array.isArray(model.input) && model.input.includes("audio")) return true;
+	const keys = [model.provider && model.id ? `${model.provider}/${model.id}` : null, model.id ?? null];
+	return keys.some((k) => k !== null && config.models.includes(k));
+}
 
 // ---- audio sniffing ------------------------------------------------------
 
@@ -333,7 +376,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_provider_request", async (event, ctx) => {
 		try {
 			const model = ctx.getModel();
-			if (!model || !Array.isArray(model.input) || !model.input.includes("audio")) return;
+			if (!modelShouldHydrate(model as { provider?: string; id?: string; input?: readonly string[] } | undefined)) return;
 			const next = await transformChatPayload(event.payload);
 			return next;
 		} catch (err) {

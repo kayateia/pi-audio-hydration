@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import {
 	matchFileRefs, sniffAudio, refLooksAudio, loadAudioPart, transformChatPayload,
+	modelShouldHydrate, loadConfig,
 } from "./index.ts";
 
 const CLIP = "/home/node/.pi-web/uploads/99369eaf-3410-4a50-8b66-71752e2bf52b/1795147867312-edeeb5b8-fb56-4427-af18-a8903edd7d36-1-test-audio.opus";
@@ -89,6 +90,24 @@ if (statSync(CLIP, { throwIfNoEntry: false })) {
 	console.log("ok: per-request clip cap");
 } else {
 	console.log("skip: real clip not present");
+}
+
+// ---- model gate ---------------------------------------------------------
+{
+	const cfg = { models: ["@preset/mimo-26-pro", "openrouter/@preset/mimo-26-flash"] };
+	// config lists bare modelId
+	assert.equal(modelShouldHydrate({ provider: "openrouter", id: "@preset/mimo-26-pro", input: ["text", "image"] }, cfg), true);
+	// config lists provider/modelId
+	assert.equal(modelShouldHydrate({ provider: "openrouter", id: "@preset/mimo-26-flash", input: ["text", "image"] }, cfg), true);
+	// catalog declares audio -> hydrated even without config
+	assert.equal(modelShouldHydrate({ provider: "openrouter", id: "some/model", input: ["text", "audio"] }, { models: [] }), true);
+	// unlisted model with no audio -> no hydration
+	assert.equal(modelShouldHydrate({ provider: "openrouter", id: "@preset/deep-seek-flash", input: ["text", "image"] }, cfg), false);
+	// undefined model -> false
+	assert.equal(modelShouldHydrate(undefined, cfg), false);
+	// missing config file -> no models, no throw
+	assert.deepEqual(loadConfig("/nonexistent/pi-audio-hydration.json"), { models: [] });
+	console.log("ok: model gate + config");
 }
 
 console.log("ALL TESTS PASSED");

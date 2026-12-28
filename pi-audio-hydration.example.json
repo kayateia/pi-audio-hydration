@@ -1,0 +1,6 @@
+{
+	"models": [
+		"@preset/mimo-26-pro",
+		"@preset/mimo-26-flash"
+	]
+}
