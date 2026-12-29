@@ -9,12 +9,25 @@
  * Not part of the extension; used to verify the hydration path end-to-end
  * without relying on the running pi-web-ui server's loaded extension set.
  */
-import { readFileSync, statSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SDK = "/home/node/.pi/pi-web-ui/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
-const { createAgentSessionServices, createAgentSessionFromServices, SessionManager } = await import(SDK);
+// Prefer a locally installed SDK; PI_SDK_PATH points at dist/index.js of a pi install
+// (e.g. <pi-web-ui>/node_modules/@earendil-works/pi-coding-agent/dist/index.js).
+const sdkCandidates = ["@earendil-works/pi-coding-agent", process.env.PI_SDK_PATH].filter(Boolean);
+let sdk;
+for (const candidate of sdkCandidates) {
+	try {
+		sdk = await import(candidate);
+		break;
+	} catch {
+		// try next candidate
+	}
+}
+if (!sdk) throw new Error("pi SDK not found; set PI_SDK_PATH to .../pi-coding-agent/dist/index.js");
+const { createAgentSessionServices, createAgentSessionFromServices, SessionManager } = sdk;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const modelId = process.argv[2] ?? "@preset/mimo-26-pro";
@@ -31,7 +44,7 @@ if (process.env.PI_AUDIO_HYDRATION_DEBUG) {
 			const hasAudio = body?.includes("input_audio") ?? false;
 			console.error("[fetch]", url, "bytes:", body?.length, "input_audio:", hasAudio);
 			if (json) console.error("[fetch] body model:", json.model, "stream:", json.stream);
-			if (body) (await import("node:fs")).writeFileSync("/tmp/hydration-request.json", body);
+			if (body) writeFileSync(join(tmpdir(), "hydration-request.json"), body);
 			if (hasAudio && json?.messages) {
 				const lastUser = [...json.messages].reverse().find((m) => m.role === "user");
 				const c = lastUser?.content;
@@ -44,7 +57,7 @@ if (process.env.PI_AUDIO_HYDRATION_DEBUG) {
 	};
 }
 
-const services = await createAgentSessionServices({ cwd: root, agentDir: "/home/node/.pi/agent" });
+const services = await createAgentSessionServices({ cwd: root, agentDir: join(homedir(), ".pi", "agent") });
 const ext = services.resourceLoader.getExtensions();
 console.log("extensions:", ext.extensions.map((e) => e.path));
 console.log("load errors:", JSON.stringify(ext.errors ?? []));

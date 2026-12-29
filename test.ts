@@ -1,17 +1,18 @@
 /**
  * Offline tests for pi-audio-hydration (run: node test.ts).
- * Uses the real test-audio.opus clip where available.
+ * Uses test.opus in this repo where available (gitignored; drop any .opus clip there).
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import extension, {
 	matchFileRefs, sniffAudio, refLooksAudio, loadAudioPart, transformChatPayload,
 	modelShouldHydrate, loadConfig,
 } from "./index.ts";
 
-const CLIP = "/home/node/.pi-web/uploads/99369eaf-3410-4a50-8b66-71752e2bf52b/1795147867312-edeeb5b8-fb56-4427-af18-a8903edd7d36-1-test-audio.opus";
+const CLIP = fileURLToPath(new URL("./test.opus", import.meta.url));
 
 // ---- matchFileRefs ------------------------------------------------------
 {

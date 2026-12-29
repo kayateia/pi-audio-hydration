@@ -8,12 +8,13 @@
  * right before the provider request goes out, using the documented
  * `before_provider_request` seam (see pi docs: extensions.md, custom-provider.md).
  *
- * Gate: only fires when ctx.getModel().input includes "audio" (set in models.json).
+ * Gate: only fires for models listed in ~/.pi/agent/pi-audio-hydration.json (see
+ * loadConfig/modelShouldHydrate), or whose catalog input includes "audio".
  * Fail-open: any error leaves the payload untouched, so the model still sees the
  * ordinary file reference. Audio decoding needs ffmpeg (PATH, PI_AUDIO_FFMPEG, or
  * the ffmpeg-static npm dep); without it, .wav/.mp3 still pass through untouched.
  *
- * Context: processes/audio-ingestion.md in the Eyrie (2026-11-19).
+ * Built 2026-11-19.
  */
 
 import { execFile, execFileSync } from "node:child_process";
