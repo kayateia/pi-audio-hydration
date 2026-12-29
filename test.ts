@@ -87,9 +87,12 @@ if (statSync(CLIP, { throwIfNoEntry: false })) {
 		model: "@preset/mimo-26-pro",
 		messages: [{ role: "user", content: Array.from({ length: 6 }, (_, i) => `<file path="${CLIP}" size="1" />`).join(" ") }],
 	};
-	const manyOut = await transformChatPayload(many) as typeof many;
+	const manyDefault = await transformChatPayload(many) as typeof many;
+	const defaultAudio = (manyDefault.messages[0].content as Array<{ type: string }>).filter(p => p.type === "input_audio");
+	assert.equal(defaultAudio.length, 1, "default window is 1 clip per request");
+	const manyOut = await transformChatPayload(many, undefined, { maxClipsPerRequest: 4 }) as typeof many;
 	const manyContent = manyOut.messages[0].content as Array<{ type: string }>;
-	assert.equal(manyContent.filter(p => p.type === "input_audio").length, 4, "clips capped at 4 per request");
+	assert.equal(manyContent.filter(p => p.type === "input_audio").length, 4, "clips capped at maxClipsPerRequest");
 	console.log("ok: per-request clip cap");
 } else {
 	console.log("skip: real clip not present");
@@ -109,7 +112,24 @@ if (statSync(CLIP, { throwIfNoEntry: false })) {
 	// undefined model -> false
 	assert.equal(modelShouldHydrate(undefined, cfg), false);
 	// missing config file -> no models, no throw
-	assert.deepEqual(loadConfig("/nonexistent/pi-audio-hydration.json"), { models: [] });
+	assert.deepEqual(loadConfig("/nonexistent/pi-audio-hydration.json"), { models: [], maxClipsPerRequest: 1 });
+	// maxClipsPerRequest parsing
+	{
+		const dir = mkdtempSync(join(tmpdir(), "pi-audio-cfg-"));
+		try {
+			const f = join(dir, "cfg.json");
+			writeFileSync(f, JSON.stringify({ models: ["m"], maxClipsPerRequest: 3 }));
+			assert.equal(loadConfig(f).maxClipsPerRequest, 3);
+			writeFileSync(f, JSON.stringify({ models: ["m"], maxClipsPerRequest: 0 }));
+			assert.equal(loadConfig(f).maxClipsPerRequest, 1, "non-positive falls back to default");
+			writeFileSync(f, JSON.stringify({ models: ["m"], maxClipsPerRequest: "2" }));
+			assert.equal(loadConfig(f).maxClipsPerRequest, 1, "string rejected");
+			writeFileSync(f, JSON.stringify({ models: ["m"] }));
+			assert.equal(loadConfig(f).maxClipsPerRequest, 1, "omitted defaults to 1");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
 	console.log("ok: model gate + config");
 }
 
@@ -160,9 +180,16 @@ if (statSync(CLIP, { throwIfNoEntry: false })) {
 	};
 	const out = (await transformChatPayload(payload, fakeLoad)) as typeof payload | undefined;
 	assert.ok(out, "payload transformed");
-	assert.equal(JSON.stringify(out.messages[0]).includes("input_audio"), false, "oldest clip skipped");
+	for (const i of [0, 1, 2, 3]) {
+		assert.equal(JSON.stringify(out.messages[i]).includes("input_audio"), false, `older clip ${i} not hydrated (window 1)`);
+	}
+	assert.equal(JSON.stringify(out.messages[4]).includes("input_audio"), true, "newest clip hydrated");
+
+	const wide = (await transformChatPayload(payload, fakeLoad, { maxClipsPerRequest: 4 })) as typeof payload | undefined;
+	assert.ok(wide, "payload transformed (window 4)");
+	assert.equal(JSON.stringify(wide.messages[0]).includes("input_audio"), false, "oldest clip skipped");
 	for (const i of [1, 2, 3, 4]) {
-		assert.equal(JSON.stringify(out.messages[i]).includes("input_audio"), true, `clip ${i} hydrated`);
+		assert.equal(JSON.stringify(wide.messages[i]).includes("input_audio"), true, `clip ${i} hydrated (window 4)`);
 	}
 	console.log("ok: clip budget prefers newest messages");
 }

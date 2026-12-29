@@ -47,8 +47,15 @@ const AUDIO_EXT = new Set([
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 /** WAV passthrough only when small enough; bigger WAVs are transcoded to mp3. */
 const WAV_PASSTHROUGH_MAX_BYTES = 12 * 1024 * 1024;
-/** How many clips one request may carry as audio before we stop hydrating. */
-const MAX_CLIPS_PER_REQUEST = 4;
+/**
+ * How many clips one request may carry as audio before we stop hydrating, default.
+ * Kept small on purpose: prompt caches are prefix-based, so when the newest clip
+ * pushes an older one out of the window, the message that changes is the one that
+ * was un-hydrated. With a big window that edit lands near the start of the history
+ * and busts a large cached prefix; with 1 it lands on the previous audio message
+ * near the tail. Configurable via `maxClipsPerRequest` in the config file.
+ */
+const DEFAULT_MAX_CLIPS_PER_REQUEST = 1;
 /** Bounded memo cache so turn replays do not re-transcode. */
 const CACHE_MAX = 6;
 const TRANSCODE_BITRATE = "160k";
@@ -68,6 +75,14 @@ export function configPath(): string {
 
 export interface HydrationConfig {
 	models: string[];
+	/** How many audio clips one request may carry (newest first). */
+	maxClipsPerRequest: number;
+}
+
+function parseMaxClips(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_MAX_CLIPS_PER_REQUEST;
+	const n = Math.floor(value);
+	return n >= 1 ? n : DEFAULT_MAX_CLIPS_PER_REQUEST;
 }
 
 export function loadConfig(path: string = configPath()): HydrationConfig {
@@ -76,9 +91,9 @@ export function loadConfig(path: string = configPath()): HydrationConfig {
 		const models = Array.isArray(raw?.models)
 			? raw.models.filter((m: unknown): m is string => typeof m === "string" && m.length > 0)
 			: [];
-		return { models };
+		return { models, maxClipsPerRequest: parseMaxClips(raw?.maxClipsPerRequest) };
 	} catch {
-		return { models: [] };
+		return { models: [], maxClipsPerRequest: DEFAULT_MAX_CLIPS_PER_REQUEST };
 	}
 }
 
@@ -267,6 +282,7 @@ export function refLooksAudio(ref: FileRef): boolean {
 
 interface Budget {
 	clips: number;
+	maxClips: number;
 }
 
 /**
@@ -286,7 +302,7 @@ export async function hydrateTextChunk(
 	// permanently consumed by old clips earlier in the conversation history.
 	const chosen: { ref: FileRef; part: AudioPart }[] = [];
 	for (let i = refs.length - 1; i >= 0; i--) {
-		if (budget.clips >= MAX_CLIPS_PER_REQUEST) break;
+		if (budget.clips >= budget.maxClips) break;
 		const ref = refs[i];
 		let part: AudioPart | null = null;
 		try {
@@ -329,15 +345,21 @@ export async function hydrateTextChunk(
  * Transform an OpenAI-style chat completions payload in place-ish (returns a new
  * object when anything changed). Non-audio refs and non-user messages pass through.
  */
+export interface TransformOptions {
+	/** Max clips to hydrate in one request (newest first). Default 1. */
+	maxClipsPerRequest?: number;
+}
+
 export async function transformChatPayload(
 	payload: unknown,
 	load: (absPath: string) => Promise<AudioPart | null> = loadAudioPart,
+	options: TransformOptions = {},
 ): Promise<unknown | undefined> {
 	if (!payload || typeof payload !== "object") return undefined;
 	const p = payload as { messages?: unknown[]; model?: unknown };
 	if (!Array.isArray(p.messages) || typeof p.model !== "string") return undefined;
 
-	const budget: Budget = { clips: 0 };
+	const budget: Budget = { clips: 0, maxClips: parseMaxClips(options.maxClipsPerRequest) };
 	let changed = false;
 	const messages: unknown[] = new Array(p.messages.length);
 
@@ -421,8 +443,11 @@ export default function (pi: ExtensionAPI) {
 						typeof c === "string" ? c.slice(-500) : JSON.stringify(c)?.slice(-700));
 				}
 			}
-			if (!modelShouldHydrate(model)) return;
-			const next = await transformChatPayload(event.payload);
+			const config = loadConfig();
+			if (!modelShouldHydrate(model, config)) return;
+			const next = await transformChatPayload(event.payload, loadAudioPart, {
+				maxClipsPerRequest: config.maxClipsPerRequest,
+			});
 			debugLog(`transform ${next === undefined ? "no change" : "CHANGED"}`);
 			if (process.env.PI_AUDIO_HYDRATION_DEBUG) {
 				console.error("[pi-audio-hydration] debug transform:", next === undefined ? "no change" : `changed, has input_audio=${JSON.stringify(next).includes("input_audio")}`);

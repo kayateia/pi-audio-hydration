@@ -41,10 +41,22 @@ only accepts `input: ["text", "image"]` (no `"audio"`), so the catalog can't be 
 source of truth. Put this at `~/.pi/agent/pi-audio-hydration.json`:
 
 ```json
-{ "models": ["@preset/mimo-26-pro", "@preset/mimo-26-flash"] }
+{
+  "models": ["@preset/mimo-26-pro", "@preset/mimo-26-flash"],
+  "maxClipsPerRequest": 1
+}
 ```
 
 - Entries match either `provider/modelId` or the bare `modelId`.
+- `maxClipsPerRequest` (optional, default `1`): how many audio clips a single
+  request may carry, counted newest-first over the conversation. Why the default
+  is 1: prompt caches are prefix-based, and when the window is full a new clip
+  pushes the oldest hydrated message back to plain text. That edit invalidates
+  the cached prefix from that message onward. With a window of 1 the edit lands
+  on the previous audio message near the end of the history (a small cache miss);
+  with a larger window it lands deeper in history and re-reads more of the
+  conversation at full price. It also keeps the base64 audio in the request
+  small. Raise it if you want the model to keep several recent clips audible.
 - `PI_AUDIO_HYDRATION_CONFIG` overrides the config path.
 - A missing or malformed config just means no models are listed (it never throws).
 - Models that do declare `"audio"` in their catalog `input` are hydrated regardless,
@@ -61,8 +73,8 @@ file reference.
   opus, ...) with a magic-byte sniff as a sanity check.
 - mp3 passes through; small wav passes through; everything else is transcoded to
   mp3 160k via `ffmpeg-static` (override binary with `PI_AUDIO_FFMPEG`).
-- Caps: 32MB source, 4 clips per request, bounded transcode cache so turn replays
-  are free.
+- Caps: 32MB source, `maxClipsPerRequest` clips per request (default 1, newest
+  first), bounded transcode cache so turn replays are free.
 - Replaces the file ref with `[attached as audio: name]` text so the model knows the
   sound arrived as sound.
 
