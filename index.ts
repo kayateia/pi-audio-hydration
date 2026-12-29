@@ -282,28 +282,34 @@ export async function hydrateTextChunk(
 	const refs = matchFileRefs(text).filter(refLooksAudio);
 	if (refs.length === 0) return text;
 
-	const segments: WirePart[] = [];
-	let cursor = 0;
-	let hydrated = 0;
-	for (const ref of refs) {
+	// Prefer the newest refs in the chunk: the per-request clip budget must not be
+	// permanently consumed by old clips earlier in the conversation history.
+	const chosen: { ref: FileRef; part: AudioPart }[] = [];
+	for (let i = refs.length - 1; i >= 0; i--) {
 		if (budget.clips >= MAX_CLIPS_PER_REQUEST) break;
-		const absPath = ref.path;
+		const ref = refs[i];
 		let part: AudioPart | null = null;
 		try {
-			part = await load(absPath);
+			part = await load(ref.path);
 		} catch {
 			part = null;
 		}
 		if (!part) continue;
+		chosen.push({ ref, part });
+		budget.clips++;
+	}
+	if (chosen.length === 0) return text;
+	chosen.sort((a, b) => a.ref.start - b.ref.start);
+
+	const segments: WirePart[] = [];
+	let cursor = 0;
+	for (const { ref, part } of chosen) {
 		const before = text.slice(cursor, ref.start);
 		if (before) segments.push({ type: "text", text: before });
 		segments.push(part);
-		segments.push({ type: "text", text: `[attached as audio: ${basename(absPath)}]` });
+		segments.push({ type: "text", text: `[attached as audio: ${basename(ref.path)}]` });
 		cursor = ref.end;
-		hydrated++;
-		budget.clips++;
 	}
-	if (hydrated === 0) return text;
 	const tail = text.slice(cursor);
 	if (tail) segments.push({ type: "text", text: tail });
 	// merge adjacent text segments for tidiness
@@ -333,49 +339,55 @@ export async function transformChatPayload(
 
 	const budget: Budget = { clips: 0 };
 	let changed = false;
-	const messages: unknown[] = [];
+	const messages: unknown[] = new Array(p.messages.length);
 
-	for (const msg of p.messages) {
+	// Walk messages newest first so the clip budget goes to the most recent audio.
+	for (let idx = p.messages.length - 1; idx >= 0; idx--) {
+		const msg = p.messages[idx];
 		const m = msg as { role?: string; content?: unknown };
 		if (!m || m.role !== "user" || typeof m.content === "undefined" || m.content === null) {
-			messages.push(msg);
+			messages[idx] = msg;
 			continue;
 		}
 		if (typeof m.content === "string") {
 			const next = await hydrateTextChunk(m.content, budget, load);
 			if (typeof next === "string") {
-				messages.push(msg);
+				messages[idx] = msg;
 			} else {
 				changed = true;
-				messages.push({ ...m, content: next });
+				messages[idx] = { ...m, content: next };
 			}
 			continue;
 		}
 		if (Array.isArray(m.content)) {
 			let msgChanged = false;
-			const out: WirePart[] = [];
-			for (const rawPart of m.content as WirePart[]) {
+			const parts = m.content as WirePart[];
+			const replaced: (WirePart[] | null)[] = new Array(parts.length).fill(null);
+			for (let j = parts.length - 1; j >= 0; j--) {
+				const rawPart = parts[j];
 				if (rawPart && rawPart.type === "text" && typeof (rawPart as TextPart).text === "string") {
 					const next = await hydrateTextChunk((rawPart as TextPart).text, budget, load);
-					if (typeof next === "string") {
-						out.push(rawPart);
-					} else {
+					if (typeof next !== "string") {
 						msgChanged = true;
-						out.push(...next);
+						replaced[j] = next;
 					}
-				} else {
-					out.push(rawPart);
 				}
 			}
 			if (msgChanged) {
 				changed = true;
-				messages.push({ ...m, content: out });
+				const out: WirePart[] = [];
+				for (let j = 0; j < parts.length; j++) {
+					const r = replaced[j];
+					if (r) out.push(...r);
+					else out.push(parts[j]);
+				}
+				messages[idx] = { ...m, content: out };
 			} else {
-				messages.push(msg);
+				messages[idx] = msg;
 			}
 			continue;
 		}
-		messages.push(msg);
+		messages[idx] = msg;
 	}
 
 	if (!changed) return undefined;

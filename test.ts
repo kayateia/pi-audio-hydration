@@ -142,4 +142,29 @@ if (statSync(CLIP, { throwIfNoEntry: false })) {
 	console.log("ok: handler uses ctx.model and hydrates registered models");
 }
 
+// ---- clip budget prefers the newest messages ----------------------------
+{
+	const fakeLoad = async (absPath: string) => ({
+		type: "input_audio" as const,
+		input_audio: { data: absPath, format: "mp3" },
+	});
+	const payload = {
+		model: "@preset/mimo-26-pro",
+		messages: [
+			{ role: "user", content: `<file path="/a/one.mp3" size="1" />` },
+			{ role: "user", content: `<file path="/a/two.mp3" size="1" />` },
+			{ role: "user", content: `<file path="/a/three.mp3" size="1" />` },
+			{ role: "user", content: `<file path="/a/four.mp3" size="1" />` },
+			{ role: "user", content: `<file path="/a/five.mp3" size="1" />` },
+		],
+	};
+	const out = (await transformChatPayload(payload, fakeLoad)) as typeof payload | undefined;
+	assert.ok(out, "payload transformed");
+	assert.equal(JSON.stringify(out.messages[0]).includes("input_audio"), false, "oldest clip skipped");
+	for (const i of [1, 2, 3, 4]) {
+		assert.equal(JSON.stringify(out.messages[i]).includes("input_audio"), true, `clip ${i} hydrated`);
+	}
+	console.log("ok: clip budget prefers newest messages");
+}
+
 console.log("ALL TESTS PASSED");
