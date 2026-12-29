@@ -55,6 +55,18 @@ npm install
 node test.ts
 ```
 
+## Debugging
+
+- `touch .debug-log` in this repo: the extension appends one line per provider request
+  to `/tmp/pi-audio-hydration.log` (model, gate verdict, transform result, errors).
+  Remove the flag file to stop.
+- `PI_AUDIO_HYDRATION_DEBUG=1 node scripts/sdk-listen-test.mjs [model] [file]` runs a
+  fresh in-process session against the real SDK, prints the loaded extension list,
+  gates, and what the model says it hears. Useful when the running server's extension
+  set is stale (a reload is needed after code edits or installs).
+- Note: an edited extension file is not picked up by a process that already imported
+  it (module cache); reload the session or restart the server.
+
 ## Example config
 
 `pi-audio-hydration.example.json` in this repo is the file to drop in at

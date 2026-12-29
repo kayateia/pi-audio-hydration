@@ -18,13 +18,24 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
-import { basename, extname, isAbsolute, join, resolve } from "node:path";
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const execFileAsync = promisify(execFile);
+
+/** Debug trace goes to /tmp/pi-audio-hydration.log only while this flag file exists. */
+const DEBUG_FLAG = join(dirname(fileURLToPath(import.meta.url)), ".debug-log");
+function debugLog(msg: string): void {
+	try {
+		if (existsSync(DEBUG_FLAG)) appendFileSync(join(tmpdir(), "pi-audio-hydration.log"), `${new Date().toISOString()} ${msg}\n`);
+	} catch {
+		// debugging must never break the request
+	}
+}
 
 // ---- configuration -------------------------------------------------------
 
@@ -375,12 +386,38 @@ export async function transformChatPayload(
 export default function (pi: ExtensionAPI) {
 	pi.on("before_provider_request", async (event, ctx) => {
 		try {
-			const model = ctx.getModel();
-			if (!modelShouldHydrate(model as { provider?: string; id?: string; input?: readonly string[] } | undefined)) return;
+			// ExtensionContext exposes `model` as a property; older builds had getModel().
+			const ctxLike = ctx as unknown as {
+				model?: { provider?: string; id?: string; input?: readonly string[] };
+				getModel?: () => { provider?: string; id?: string; input?: readonly string[] } | undefined;
+			};
+			const model = typeof ctxLike.getModel === "function" ? ctxLike.getModel() : ctxLike.model;
+			debugLog(`event model=${model?.provider}/${model?.id} input=${JSON.stringify(model?.input)} hydrate=${modelShouldHydrate(model)}`);
+			if (process.env.PI_AUDIO_HYDRATION_DEBUG) {
+				const p = event.payload as { model?: unknown; messages?: unknown } | null;
+				console.error("[pi-audio-hydration] debug:", {
+					model: model?.id, provider: model?.provider,
+					payloadKeys: p && typeof p === "object" ? Object.keys(p) : typeof p,
+					payloadModel: p?.model, hasMessages: Array.isArray(p?.messages),
+				});
+				const msgs = (p as { messages?: Array<{ role?: string; content?: unknown }> } | null)?.messages;
+				if (Array.isArray(msgs)) {
+					const lastUser = [...msgs].reverse().find((m) => m?.role === "user");
+					const c = lastUser?.content;
+					console.error("[pi-audio-hydration] debug last user content:",
+						typeof c === "string" ? c.slice(-500) : JSON.stringify(c)?.slice(-700));
+				}
+			}
+			if (!modelShouldHydrate(model)) return;
 			const next = await transformChatPayload(event.payload);
+			debugLog(`transform ${next === undefined ? "no change" : "CHANGED"}`);
+			if (process.env.PI_AUDIO_HYDRATION_DEBUG) {
+				console.error("[pi-audio-hydration] debug transform:", next === undefined ? "no change" : `changed, has input_audio=${JSON.stringify(next).includes("input_audio")}`);
+			}
 			return next;
 		} catch (err) {
 			// Fail open: never break a request because hydration misbehaved.
+			debugLog(`error ${err instanceof Error ? `${err.message}\n${err.stack}` : String(err)}`);
 			console.error("[pi-audio-hydration] hydration failed:", err);
 			return;
 		}

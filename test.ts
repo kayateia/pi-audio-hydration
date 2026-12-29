@@ -3,8 +3,10 @@
  * Uses the real test-audio.opus clip where available.
  */
 import assert from "node:assert/strict";
-import { readFileSync, statSync } from "node:fs";
-import {
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import extension, {
 	matchFileRefs, sniffAudio, refLooksAudio, loadAudioPart, transformChatPayload,
 	modelShouldHydrate, loadConfig,
 } from "./index.ts";
@@ -108,6 +110,35 @@ if (statSync(CLIP, { throwIfNoEntry: false })) {
 	// missing config file -> no models, no throw
 	assert.deepEqual(loadConfig("/nonexistent/pi-audio-hydration.json"), { models: [] });
 	console.log("ok: model gate + config");
+}
+
+// ---- handler wiring (ExtensionContext.model property) -------------------
+{
+	let handler: ((event: unknown, ctx: unknown) => Promise<unknown>) | undefined;
+	extension({ on: (name: string, fn: never) => { if (name === "before_provider_request") handler = fn; } } as never);
+	assert.ok(handler, "handler registered");
+
+	// Gate closed: ctx has `model` (not getModel) and an unlisted model. Must not throw.
+	const closed = await handler!({ type: "before_provider_request", payload: {} }, {
+		model: { provider: "openrouter", id: "@preset/deep-seek-flash", input: ["text", "image"] },
+	});
+	assert.equal(closed, undefined);
+
+	// Gate open: ctx.model is the listed model; a tiny WAV ref gets hydrated.
+	const dir = mkdtempSync(join(tmpdir(), "pi-audio-test-"));
+	try {
+		const wav = join(dir, "clip.wav");
+		writeFileSync(wav, Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WAVEfmt "), Buffer.alloc(16)]));
+		const payload = { model: "@preset/mimo-26-pro", messages: [{ role: "user", content: `hear <file path="${wav}" size="1" />` }] };
+		const out = await handler!({ type: "before_provider_request", payload }, {
+			model: { provider: "openrouter", id: "@preset/mimo-26-pro", input: ["text", "image"] },
+		}) as typeof payload | undefined;
+		assert.ok(out, "payload transformed");
+		assert.ok(JSON.stringify(out).includes("input_audio"), "input_audio part present");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	console.log("ok: handler uses ctx.model and hydrates registered models");
 }
 
 console.log("ALL TESTS PASSED");
