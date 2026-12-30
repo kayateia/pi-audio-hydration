@@ -416,17 +416,59 @@ export async function transformChatPayload(
 	return { ...p, messages };
 }
 
+/**
+ * Appended to the system prompt's rules section for the models this extension hydrates.
+ * MiMo (and possibly others) sometimes reasons "I'm a text model, I can't hear this"
+ * even when the request carried a real input_audio part, then confabulates or refuses.
+ * Stating plainly that audio is supported gives it the right prior.
+ */
+export const AUDIO_PROMPT_GUIDELINE =
+	"Audio attachments are supported for this model: a plugin converts audio file references in user messages into real audio input, shown as `[attached as audio: filename]`. You can hear and analyze attached audio. Do not claim you are text-only or cannot process audio.";
+
+type ModelLike = { provider?: string; id?: string; input?: readonly string[] };
+
+/** ExtensionContext exposes `model` as a property; older builds had getModel(). */
+function modelFromContext(ctx: unknown): ModelLike | undefined {
+	const c = ctx as { model?: ModelLike; getModel?: () => ModelLike | undefined } | null | undefined;
+	if (!c) return undefined;
+	return typeof c.getModel === "function" ? c.getModel() : c.model;
+}
+
 // ---- extension entry -----------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
+	pi.on("before_agent_start", (event, ctx) => {
+		try {
+			const model = modelFromContext(ctx);
+			if (!modelShouldHydrate(model)) return;
+			const options = (event as {
+				systemPromptOptions?: {
+					promptGuidelines?: unknown;
+					sections?: Record<string, unknown>;
+				};
+			}).systemPromptOptions;
+			if (!options) return;
+			const guidelines = options.promptGuidelines;
+			if (Array.isArray(guidelines) && !guidelines.includes(AUDIO_PROMPT_GUIDELINE)) {
+				guidelines.push(AUDIO_PROMPT_GUIDELINE);
+			}
+			// A custom preamble (e.g. pi-friend-prompt) makes pi freeze the stock
+			// `rules` section into options.sections before later extensions run, and
+			// promptGuidelines stop being rendered. Append the bullet there as well.
+			const sections = options.sections;
+			if (sections && typeof sections.rules === "string" && !sections.rules.includes(AUDIO_PROMPT_GUIDELINE)) {
+				sections.rules = `${sections.rules.replace(/\s*$/, "")}\n- ${AUDIO_PROMPT_GUIDELINE}`;
+			}
+			debugLog(`prompt guideline added model=${model?.provider}/${model?.id}`);
+		} catch (err) {
+			// Fail open: a prompt tweak must never break a run.
+			debugLog(`prompt guideline error ${err instanceof Error ? err.message : String(err)}`);
+		}
+	});
+
 	pi.on("before_provider_request", async (event, ctx) => {
 		try {
-			// ExtensionContext exposes `model` as a property; older builds had getModel().
-			const ctxLike = ctx as unknown as {
-				model?: { provider?: string; id?: string; input?: readonly string[] };
-				getModel?: () => { provider?: string; id?: string; input?: readonly string[] } | undefined;
-			};
-			const model = typeof ctxLike.getModel === "function" ? ctxLike.getModel() : ctxLike.model;
+			const model = modelFromContext(ctx);
 			debugLog(`event model=${model?.provider}/${model?.id} input=${JSON.stringify(model?.input)} hydrate=${modelShouldHydrate(model)}`);
 			if (process.env.PI_AUDIO_HYDRATION_DEBUG) {
 				const p = event.payload as { model?: unknown; messages?: unknown } | null;

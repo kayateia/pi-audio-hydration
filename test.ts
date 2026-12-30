@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import extension, {
 	matchFileRefs, sniffAudio, refLooksAudio, loadAudioPart, transformChatPayload,
-	modelShouldHydrate, loadConfig,
+	modelShouldHydrate, loadConfig, AUDIO_PROMPT_GUIDELINE,
 } from "./index.ts";
 
 const CLIP = fileURLToPath(new URL("./test.opus", import.meta.url));
@@ -192,6 +192,46 @@ if (statSync(CLIP, { throwIfNoEntry: false })) {
 		assert.equal(JSON.stringify(wide.messages[i]).includes("input_audio"), true, `clip ${i} hydrated (window 4)`);
 	}
 	console.log("ok: clip budget prefers newest messages");
+}
+
+// ---- system prompt guideline (before_agent_start) -----------------------
+{
+	const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+	extension({ on: (name: string, fn: never) => { handlers[name] = fn; } } as never);
+	const beforeStart = handlers["before_agent_start"] as ((event: unknown, ctx: unknown) => void) | undefined;
+	assert.ok(beforeStart, "before_agent_start handler registered");
+
+	const makeEvent = () => ({ systemPromptOptions: { promptGuidelines: ["existing rule"] } });
+
+	// Listed model: guideline appended once.
+	const listedCtx = { model: { provider: "openrouter", id: "@preset/mimo-26-pro", input: ["text", "image"] } };
+	const ev1 = makeEvent();
+	beforeStart!(ev1, listedCtx);
+	assert.deepEqual(ev1.systemPromptOptions.promptGuidelines, ["existing rule", AUDIO_PROMPT_GUIDELINE]);
+	// Idempotent if fired again on the same options.
+	beforeStart!(ev1, listedCtx);
+	assert.equal(ev1.systemPromptOptions.promptGuidelines.length, 2, "no duplicate guideline");
+
+	// Unlisted model: untouched.
+	const ev2 = makeEvent();
+	beforeStart!(ev2, { model: { provider: "openrouter", id: "@preset/deep-seek-flash", input: ["text", "image"] } });
+	assert.deepEqual(ev2.systemPromptOptions.promptGuidelines, ["existing rule"]);
+
+	// Frozen custom-preamble path: pi copied the stock rules section into options.sections,
+	// so the bullet has to land there too.
+	const ev3 = { systemPromptOptions: { promptGuidelines: [], sections: { rules: "- Be concise in your responses" } } };
+	beforeStart!(ev3, listedCtx);
+	assert.ok(ev3.systemPromptOptions.sections.rules.includes(AUDIO_PROMPT_GUIDELINE), "rule appended to frozen rules section");
+	assert.ok(ev3.systemPromptOptions.sections.rules.startsWith("- Be concise in your responses\n- "), "existing bullet preserved");
+	const frozen = ev3.systemPromptOptions.sections.rules;
+	beforeStart!(ev3, listedCtx);
+	assert.equal(ev3.systemPromptOptions.sections.rules, frozen, "frozen rules not duplicated");
+
+	// Malformed event/ctx: no throw.
+	beforeStart!(undefined, listedCtx);
+	beforeStart!({ systemPromptOptions: {} }, listedCtx);
+	beforeStart!(makeEvent(), undefined);
+	console.log("ok: system prompt audio guideline");
 }
 
 console.log("ALL TESTS PASSED");

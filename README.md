@@ -77,6 +77,11 @@ file reference.
   first), bounded transcode cache so turn replays are free.
 - Replaces the file ref with `[attached as audio: name]` text so the model knows the
   sound arrived as sound.
+- Adds one line to the system prompt's `<rules>` section for hydrated models: audio
+  attachments are converted to real audio input and the model can hear them. This is
+  a nudge against models (MiMo 2.6 Pro in particular) that sometimes reason "I'm a
+  text model, I can't hear this" even when the request carried `input_audio`, and
+  then refuse or invent a description.
 
 ## Limitations / notes
 
